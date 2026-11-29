@@ -26,6 +26,7 @@ readonly ANSI_RED_PREFIX=$'\e[31m'
 readonly ANSI_YELLOW_PREFIX=$'\e[33m'
 readonly ANSI_CYAN_PREFIX=$'\e[36m'
 readonly ANSI_GREY_PREFIX=$'\e[90m'
+readonly ANSI_DIM_PREFIX=$'\e[2m'
 readonly ANSI_RESET=$'\e[0m'
 readonly ANSI_MOVE_UP_FORMAT=$'\e[%dA'
 readonly ANSI_CLEAR_TO_END=$'\e[0J'
@@ -243,6 +244,9 @@ safes+=("true")
 count=${#names[@]}
 
 selected=$INITIAL_SELECTION_INDEX
+visible_count=0
+window_start=0
+rendered_count=0
 
 # 4. Terminal state protection
 tput civis 2>/dev/null || true
@@ -323,10 +327,51 @@ open_menu_config() {
     return "$editor_status"
 }
 
+update_menu_viewport() {
+    local terminal_rows=""
+    local max_window_start=0
+
+    terminal_rows="$(tput lines 2>/dev/null)" || terminal_rows=""
+    if [[ ! "$terminal_rows" =~ ^[0-9]+$ ]] || (( terminal_rows < 1 )); then
+        terminal_rows=24
+    fi
+
+    visible_count=$count
+    if (( visible_count > terminal_rows )); then
+        visible_count=$terminal_rows
+    fi
+    max_window_start=$((count - visible_count))
+
+    if (( selected < window_start )); then
+        window_start=$selected
+    elif (( selected >= window_start + visible_count )); then
+        window_start=$((selected - visible_count + 1))
+    fi
+    if (( window_start > max_window_start )); then
+        window_start=$max_window_start
+    fi
+
+    if (( visible_count >= 3 )); then
+        if (( window_start > 0 && selected == window_start )); then
+            window_start=$((window_start - 1))
+        fi
+        if (( window_start + visible_count < count && selected == window_start + visible_count - 1 )); then
+            window_start=$((selected - visible_count + 2))
+        fi
+    fi
+}
+
 draw_menu() {
     local color=""
-    for i in "${!names[@]}"; do
+    local marker=""
+    local last_index=0
+
+    update_menu_viewport
+    last_index=$((window_start + visible_count - 1))
+
+    for ((i = window_start; i <= last_index; i++)); do
         color=""
+        marker=""
         if [[ "${cmds[$i]}" == "$EDIT_CONFIG_SENTINEL" ]]; then
             color="$ANSI_GREY_PREFIX"
         elif is_destructive "${cmds[$i]}" "${safes[$i]}"; then
@@ -337,16 +382,33 @@ draw_menu() {
             color="$ANSI_CYAN_PREFIX"
         fi
 
-        if [[ $i -eq $selected ]]; then
-            printf "${ANSI_BOLD_PREFIX}%s> %s${ANSI_RESET}\n" "$color" "${names[$i]}"
+        if (( i == window_start && window_start > 0 )); then
+            marker="^"
+        elif (( i == last_index && last_index < count - 1 )); then
+            marker="v"
+        fi
+
+        if [[ -n "$marker" && $i -eq $selected ]]; then
+            printf "%s%s%s %s%s%s%s" "$ANSI_DIM_PREFIX" "$marker" "$ANSI_RESET" "$ANSI_BOLD_PREFIX" "$color" "${names[$i]}" "$ANSI_RESET"
+        elif [[ -n "$marker" ]]; then
+            printf "%s%s%s %s%s" "$ANSI_DIM_PREFIX" "$color" "$marker" "${names[$i]}" "$ANSI_RESET"
+        elif [[ $i -eq $selected ]]; then
+            printf "${ANSI_BOLD_PREFIX}%s> %s${ANSI_RESET}" "$color" "${names[$i]}"
         else
-            printf "%s  %s${ANSI_RESET}\n" "$color" "${names[$i]}"
+            printf "%s  %s${ANSI_RESET}" "$color" "${names[$i]}"
+        fi
+
+        if (( i < last_index )); then
+            printf '\n'
         fi
     done
+    rendered_count=$visible_count
 }
 
 clear_menu() {
-    printf "$ANSI_MOVE_UP_FORMAT" "$count"
+    if (( rendered_count > 1 )); then
+        printf "$ANSI_MOVE_UP_FORMAT" "$((rendered_count - 1))"
+    fi
     printf '\r%s' "$ANSI_CLEAR_TO_END"
 }
 
@@ -391,7 +453,7 @@ while true; do
             break
         fi
 
-        printf "$ANSI_MOVE_UP_FORMAT" "$count"
+        clear_menu
         draw_menu
     done
 

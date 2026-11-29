@@ -191,7 +191,7 @@ EOF
   run bash "$SCRIPT_PATH" "$config" < <(printf '\033[D')
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\033[2A\r\033[0J'* ]]
+  [[ "$output" == *$'\033[1A\r\033[0J'* ]]
   [[ "$output" != *"Command:"* ]]
 }
 
@@ -202,7 +202,7 @@ EOF
   run bash "$SCRIPT_PATH" "$config" <<< 'q'
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\033[2A\r\033[0J'* ]]
+  [[ "$output" == *$'\033[1A\r\033[0J'* ]]
   [[ "$output" != *"Command:"* ]]
 }
 
@@ -213,8 +213,33 @@ EOF
   run bash "$SCRIPT_PATH" "$config" < <(printf '\033')
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\033[2A\r\033[0J'* ]]
+  [[ "$output" == *$'\033[1A\r\033[0J'* ]]
   [[ "$output" != *"Command:"* ]]
+}
+
+@test "menu displays a viewport and scrolls the selection into view" {
+  config="$BATS_TEST_TMPDIR/scroll-menu.json"
+  printf '[{"name":"item0","run":"printf 0"},{"name":"item1","run":"printf 1"},{"name":"item2","run":"printf 2"},{"name":"item3","run":"printf 3"},{"name":"item4","run":"printf 4"},{"name":"item5","run":"printf 5"}]' > "$config"
+  tput_bin="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$tput_bin"
+  cat >"$tput_bin/tput" <<'EOF'
+#!/bin/sh
+if [ "$1" = "lines" ]; then
+  printf '%s\n' "$TMENU_TEST_LINES"
+fi
+EOF
+  chmod +x "$tput_bin/tput"
+
+  run env PATH="$tput_bin:$PATH" TMENU_TEST_LINES=3 bash "$SCRIPT_PATH" "$config" < <(printf '\033[B\033[B\033[Bq')
+
+  [ "$status" -eq 0 ]
+  initial_output="${output%%$'\033[2A'*}"
+  [[ "$initial_output" == *$'\033[2mv item2\033[0m'* ]]
+  [[ "$initial_output" != *"item3"* ]]
+  [[ "$output" == *$'\033[2m^ item2\033[0m'* ]]
+  [[ "$output" == *$'\033[1m> item3\033[0m'* ]]
+  [[ "$output" == *$'\033[2mv item4\033[0m'* ]]
+  [[ "$output" != *"item5"* ]]
 }
 
 @test "execution clears the menu and prints the command at the menu position" {
@@ -224,7 +249,7 @@ EOF
   run env COLUMNS=100 bash "$SCRIPT_PATH" "$config" <<< $'\n'
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\033[2A\r\033[0JCommand: printf hello'* ]]
+  [[ "$output" == *$'\033[1A\r\033[0JCommand: printf hello'* ]]
   [[ "$output" == *"hello"* ]]
   [[ "$output" != *"----------------------------------------------------------------"* ]]
 }
@@ -236,7 +261,7 @@ EOF
   run env COLUMNS=20 bash "$SCRIPT_PATH" "$config" <<< $'\n'
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\033[3A\r\033[0JCommand: printf hello'* ]]
+  [[ "$output" == *$'\033[2A\r\033[0JCommand: printf hello'* ]]
   [[ "$output" != *"----------------------------------------------------------------"* ]]
 }
 

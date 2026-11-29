@@ -7,6 +7,7 @@ setup() {
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   cat > "$BATS_TEST_TMPDIR/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
+[[ "${1:-}" != "-A" ]] || exit 99
 exec "$@"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/sudo"
@@ -25,6 +26,8 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"Usage: install.sh"* ]]
   [[ "$output" == *"--dry-run"* ]]
+  [[ "$output" == *"--local"* ]]
+  [[ "$output" == *"--global"* ]]
 }
 
 @test "install.sh rejects unknown options" {
@@ -32,6 +35,13 @@ EOF
 
   [ "$status" -eq 2 ]
   [[ "$output" == *"Unknown option"* ]]
+}
+
+@test "install.sh rejects conflicting install locations" {
+  run bash "$SCRIPT_PATH" --local --global
+
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--local and --global cannot be used together"* ]]
 }
 
 @test "installer menu contains tmenu paths" {
@@ -50,7 +60,7 @@ EOF
 @test "dry-run prints selection prompt and install command" {
   cd "$BATS_TEST_TMPDIR"
 
-  run bash "$SCRIPT_PATH" --dry-run <<< $'\ny\n'
+  run bash "$SCRIPT_PATH" --dry-run --global <<< $'\ny\n'
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"Select the tool to install"* ]]
@@ -66,7 +76,7 @@ Usage:"* ]]
 @test "normal installation copies tmenu and prints help" {
   cd "$BATS_TEST_TMPDIR"
 
-  run bash "$SCRIPT_PATH" <<< $'\ny\n'
+  run bash "$SCRIPT_PATH" --global <<< $'\ny\n'
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"Select the tool to install"* ]]
@@ -86,7 +96,7 @@ Usage:"* ]]
   cd "$BATS_TEST_TMPDIR"
   printf "alias ll='ls -lh'\nalias test-alias=\"echo hello\"\n" > "$HOME/.bash_aliases"
 
-  run bash "$SCRIPT_PATH" < <(printf '\033[B\ny\n')
+  run bash "$SCRIPT_PATH" --global < <(printf '\033[B\ny\n')
 
   [ "$status" -eq 0 ]
   [ -x "$TMENU_INSTALL_ROOT/bin/tmenu" ]
@@ -106,7 +116,7 @@ Usage:"* ]]
   mkdir -p "$HOME/.tmenu"
   printf '[{"name":"custom","run":"printf custom","confirm":false}]' > "$HOME/.tmenu/tmenu.default.json"
 
-  run bash "$SCRIPT_PATH" <<< $'\ny\n'
+  run bash "$SCRIPT_PATH" --global <<< $'\ny\n'
 
   [ "$status" -eq 0 ]
   run grep -F '"name": "custom"' "$HOME/.tmenu/tmenu.default.json"
@@ -118,11 +128,35 @@ Usage:"* ]]
 @test "canceling installation does not print success or usage instructions" {
   cd "$BATS_TEST_TMPDIR"
 
-  run bash "$SCRIPT_PATH" < <(printf '\033[D')
+  run bash "$SCRIPT_PATH" < <(printf '\n\033[D')
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"Select the tool to install"* ]]
   [[ "$output" != *"is installed successfully"* ]]
   [[ "$output" != *"Usage instructions:"* ]]
   [ ! -e "$TMENU_INSTALL_ROOT/bin/tmenu" ]
+}
+
+@test "default installation location is local" {
+  cd "$BATS_TEST_TMPDIR"
+
+  run bash "$SCRIPT_PATH" < <(printf '\n\ny\n')
+
+  [ "$status" -eq 0 ]
+  [ -x "$HOME/.local/bin/tmenu" ]
+  [ -f "$HOME/.local/share/man/man1/tmenu.1" ]
+  [[ "$output" == *"[1] Local-only install in $HOME/.local/bin/tmenu (Default / Enter)"* ]]
+  [[ "$output" == *$'\033[32mtmenu is installed successfully in '"$HOME"'/.local/bin/tmenu\033[0m'* ]]
+  [ ! -e "$TMENU_INSTALL_ROOT/bin/tmenu" ]
+}
+
+@test "location prompt installs globally when selected" {
+  cd "$BATS_TEST_TMPDIR"
+
+  run bash "$SCRIPT_PATH" < <(printf '2\ny')
+
+  [ "$status" -eq 0 ]
+  [ -x "$TMENU_INSTALL_ROOT/bin/tmenu" ]
+  [[ "$output" == *"[2] Install globally in $TMENU_INSTALL_ROOT/bin/tmenu"* ]]
+  [[ "$output" == *$'\033[32mtmenu is installed successfully in '"$TMENU_INSTALL_ROOT"'/bin/tmenu\033[0m'* ]]
 }

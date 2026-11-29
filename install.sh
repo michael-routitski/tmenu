@@ -6,9 +6,7 @@ readonly SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && p
 readonly TMENU_SCRIPT="${SCRIPT_DIR}/src/sh/tmenu.sh"
 readonly TMENU_MAN_PAGE="${SCRIPT_DIR}/src/sh/tmenu.1"
 readonly INSTALL_MENU="${SCRIPT_DIR}/install.menu.json"
-readonly INSTALL_ROOT="${TMENU_INSTALL_ROOT:-/usr/local}"
-readonly INSTALL_BIN_DIR="${INSTALL_ROOT%/}/bin"
-readonly INSTALL_MAN_DIR="${INSTALL_ROOT%/}/share/man/man1"
+readonly GLOBAL_INSTALL_ROOT="${TMENU_INSTALL_ROOT:-/usr/local}"
 
 readonly SUCCESS_STATUS=0
 readonly RUNTIME_ERROR_STATUS=1
@@ -25,15 +23,54 @@ Interactively select a bundled tool and install it system-wide on this Linux mac
 
 Options:
   -n, --dry-run      Print the selected install command without executing it
+  --local            Install for the current user (default)
+  --global           Install for all users
   -h, --help         Show this help message and exit
 EOF
 }
 
-install_selected_tool() {
-  local install_mode="$1"
+resolve_invoking_home() {
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && command -v getent >/dev/null 2>&1; then
+    local invoking_home=""
+    invoking_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)" || true
+    if [[ -n "$invoking_home" ]]; then
+      printf '%s\n' "$invoking_home"
+      return "$SUCCESS_STATUS"
+    fi
+  fi
 
-  if [[ "$install_mode" != "simple" && "$install_mode" != "aliases" ]]; then
-    printf "Error: Invalid install mode '%s'.\n" "$install_mode" >&2
+  if [[ -n "${SUDO_UID:-}" && "$SUDO_UID" != "0" ]] && command -v getent >/dev/null 2>&1; then
+    local invoking_home=""
+    invoking_home="$(getent passwd "$SUDO_UID" | cut -d: -f6)" || true
+    if [[ -n "$invoking_home" ]]; then
+      printf '%s\n' "$invoking_home"
+      return "$SUCCESS_STATUS"
+    fi
+  fi
+
+  if [[ -n "${HOME:-}" ]]; then
+    printf '%s\n' "$HOME"
+    return "$SUCCESS_STATUS"
+  fi
+
+  printf 'Error: unable to determine the invoking user HOME directory.\n' >&2
+  return "$RUNTIME_ERROR_STATUS"
+}
+
+install_selected_tool() {
+  local menu_mode="$1"
+  local location_mode="${TMENU_INSTALL_MODE:-global}"
+  local install_root="${TMENU_INSTALL_ROOT:-$GLOBAL_INSTALL_ROOT}"
+  local install_bin_dir="${install_root%/}/bin"
+  local install_man_dir="${install_root%/}/share/man/man1"
+
+  if [[ "$menu_mode" != "simple" && "$menu_mode" != "aliases" ]]; then
+    printf "Error: Invalid install mode '%s'.\n" "$menu_mode" >&2
+    return "$INVALID_ARGUMENT_STATUS"
+  fi
+
+  if [[ "$location_mode" != "local" && "$location_mode" != "global" ]]; then
+    printf "Error: Invalid installation location '%s'.\n" "$location_mode" >&2
     return "$INVALID_ARGUMENT_STATUS"
   fi
 
@@ -42,31 +79,48 @@ install_selected_tool() {
     return "$RUNTIME_ERROR_STATUS"
   fi
 
-  for dependency in sudo install; do
-    if ! command -v "$dependency" >/dev/null 2>&1; then
-      printf "Error: Missing required dependency '%s'.\n" "$dependency" >&2
-      return "$INVALID_ARGUMENT_STATUS"
-    fi
-  done
+  if ! command -v install >/dev/null 2>&1; then
+    printf "Error: Missing required dependency 'install'.\n" >&2
+    return "$INVALID_ARGUMENT_STATUS"
+  fi
+  if [[ "$location_mode" == "global" && "$EUID" -ne 0 ]] && ! command -v sudo >/dev/null 2>&1; then
+    printf "Error: Missing required dependency 'sudo'.\n" >&2
+    return "$INVALID_ARGUMENT_STATUS"
+  fi
 
   if [[ "${TMENU_INSTALL_DRY_RUN:-false}" == true ]]; then
-    printf '[dry-run] sudo install -D -m 755 %s %s\n' "$TMENU_SCRIPT" "${INSTALL_BIN_DIR}/tmenu"
-    printf '[dry-run] sudo install -D -m 644 %s %s\n' "$TMENU_MAN_PAGE" "${INSTALL_MAN_DIR}/tmenu.1"
+    if [[ "$location_mode" == "global" && "$EUID" -ne 0 ]]; then
+      printf '[dry-run] sudo install -D -m 755 %s %s\n' "$TMENU_SCRIPT" "${install_bin_dir}/tmenu"
+      printf '[dry-run] sudo install -D -m 644 %s %s\n' "$TMENU_MAN_PAGE" "${install_man_dir}/tmenu.1"
+    else
+      printf '[dry-run] install -D -m 755 %s %s\n' "$TMENU_SCRIPT" "${install_bin_dir}/tmenu"
+      printf '[dry-run] install -D -m 644 %s %s\n' "$TMENU_MAN_PAGE" "${install_man_dir}/tmenu.1"
+    fi
     return "$SUCCESS_STATUS"
   fi
 
-  if ! sudo install -D -m 755 "$TMENU_SCRIPT" "${INSTALL_BIN_DIR}/tmenu"; then
-    printf "Error: Failed to install tmenu to %s.\n" "${INSTALL_BIN_DIR}/tmenu" >&2
-    return "$RUNTIME_ERROR_STATUS"
-  fi
-
-  if ! sudo install -D -m 644 "$TMENU_MAN_PAGE" "${INSTALL_MAN_DIR}/tmenu.1"; then
-    printf "Error: Failed to install the tmenu man page to %s.\n" "${INSTALL_MAN_DIR}/tmenu.1" >&2
-    return "$RUNTIME_ERROR_STATUS"
+  if [[ "$location_mode" == "global" && "$EUID" -ne 0 ]]; then
+    if ! sudo install -D -m 755 "$TMENU_SCRIPT" "${install_bin_dir}/tmenu"; then
+      printf "Error: Failed to install tmenu to %s.\n" "${install_bin_dir}/tmenu" >&2
+      return "$RUNTIME_ERROR_STATUS"
+    fi
+    if ! sudo install -D -m 644 "$TMENU_MAN_PAGE" "${install_man_dir}/tmenu.1"; then
+      printf "Error: Failed to install the tmenu man page to %s.\n" "${install_man_dir}/tmenu.1" >&2
+      return "$RUNTIME_ERROR_STATUS"
+    fi
+  else
+    if ! install -D -m 755 "$TMENU_SCRIPT" "${install_bin_dir}/tmenu"; then
+      printf "Error: Failed to install tmenu to %s.\n" "${install_bin_dir}/tmenu" >&2
+      return "$RUNTIME_ERROR_STATUS"
+    fi
+    if ! install -D -m 644 "$TMENU_MAN_PAGE" "${install_man_dir}/tmenu.1"; then
+      printf "Error: Failed to install the tmenu man page to %s.\n" "${install_man_dir}/tmenu.1" >&2
+      return "$RUNTIME_ERROR_STATUS"
+    fi
   fi
 
   mkdir -p -- "${HOME}/.tmenu"
-  printf '%s\n' "$install_mode" > "${HOME}/.tmenu/.tmenu-install-status"
+  printf '%s\n' "$menu_mode" > "${HOME}/.tmenu/.tmenu-install-status"
 }
 
 if [[ "${1:-}" == "--install-selected" ]]; then
@@ -79,11 +133,21 @@ if [[ "${1:-}" == "--install-selected" ]]; then
 fi
 
 dry_run=false
+location_mode=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -n|--dry-run)
       dry_run=true
+      shift
+      ;;
+    --local|--global)
+      requested_mode="${1#--}"
+      if [[ -n "$location_mode" && "$location_mode" != "$requested_mode" ]]; then
+        printf 'Error: --local and --global cannot be used together.\n' >&2
+        exit "$INVALID_ARGUMENT_STATUS"
+      fi
+      location_mode="$requested_mode"
       shift
       ;;
     -h|--help)
@@ -118,12 +182,68 @@ if [[ ! -f "$INSTALL_MENU" || ! -r "$INSTALL_MENU" ]]; then
   exit "$RUNTIME_ERROR_STATUS"
 fi
 
-if [[ -z "${HOME:-}" ]]; then
-  printf "Error: HOME is not set.\n" >&2
-  exit "$RUNTIME_ERROR_STATUS"
+INVOKING_HOME="$(resolve_invoking_home)" || exit "$RUNTIME_ERROR_STATUS"
+
+if [[ -z "$location_mode" ]]; then
+  local_install_path="${INVOKING_HOME}/.local/bin/tmenu"
+  global_install_path="${GLOBAL_INSTALL_ROOT%/}/bin/tmenu"
+  while true; do
+    printf '\n[1] Local-only install in %s (Default / Enter)\n' "$local_install_path"
+    printf '[2] Install globally in %s\n' "$global_install_path"
+    printf 'Choose 1 or 2 [1]: '
+
+    choice=""
+    if [[ -r /dev/tty ]]; then
+      if ! read -r -n 1 choice 2>/dev/null < /dev/tty; then
+        read -r -n 1 choice || true
+      fi
+    else
+      read -r -n 1 choice || true
+    fi
+    printf '\n'
+
+    case "$choice" in
+      ""|"1")
+        location_mode="local"
+        break
+        ;;
+      "2")
+        location_mode="global"
+        break
+        ;;
+      *)
+        printf 'Invalid choice: %s\n' "$choice"
+        ;;
+    esac
+  done
 fi
 
-readonly TMENU_CONFIG_DIR="${HOME}/.tmenu"
+if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  if ! command -v runuser >/dev/null 2>&1; then
+    printf 'Error: unable to switch the install back to user %s.\n' "$SUDO_USER" >&2
+    exit "$RUNTIME_ERROR_STATUS"
+  fi
+  relaunch_args=("--${location_mode}")
+  if [[ "$dry_run" == true ]]; then
+    relaunch_args+=("--dry-run")
+  fi
+  exec runuser -u "$SUDO_USER" -- \
+    env HOME="$INVOKING_HOME" TMENU_INSTALL_ROOT="$GLOBAL_INSTALL_ROOT" \
+    "$SCRIPT_DIR/install.sh" \
+    "${relaunch_args[@]}"
+fi
+
+export HOME="$INVOKING_HOME"
+if [[ "$location_mode" == "local" ]]; then
+  export TMENU_INSTALL_ROOT="${INVOKING_HOME}/.local"
+else
+  export TMENU_INSTALL_ROOT="$GLOBAL_INSTALL_ROOT"
+fi
+export TMENU_INSTALL_MODE="$location_mode"
+
+readonly INSTALL_ROOT="$TMENU_INSTALL_ROOT"
+readonly INSTALL_BIN_DIR="${INSTALL_ROOT%/}/bin"
+readonly TMENU_CONFIG_DIR="${INVOKING_HOME}/.tmenu"
 mkdir -p -- "$TMENU_CONFIG_DIR"
 readonly DEFAULT_CONFIG="${TMENU_CONFIG_DIR}/tmenu.default.json"
 

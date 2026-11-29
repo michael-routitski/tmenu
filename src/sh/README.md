@@ -21,6 +21,8 @@ Use-case JSON configurations are documented in
 ## Controls
 
 - Up/down arrows: change the highlighted item.
+- When the menu is taller than the terminal, the visible items scroll with the
+  selection; dimmed `^` and `v` markers indicate more items above or below.
 - Right arrow or Enter: select the item.
 - Left arrow or Ctrl+C: cancel.
 - Escape or left arrow: cancel placeholder collection and return to the menu.
